@@ -15,10 +15,19 @@
  */
 #define DOCTEST_CONFIG_IMPLEMENT
 
+#include <string_view>
+#include <ylt/easylog.hpp>
+
 #include "doctest.h"
 
 // doctest comments
 // 'function' : must be 'attribute' - see issue #182
 DOCTEST_MSVC_SUPPRESS_WARNING_WITH_PUSH(4007)
-int main(int argc, char** argv) { return doctest::Context(argc, argv).run(); }
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--critical") {
+    ELOG_CRITICAL << "critical exit";
+    return EXIT_SUCCESS;
+  }
+  return doctest::Context(argc, argv).run();
+}
 DOCTEST_MSVC_SUPPRESS_WARNING_POP

@@ -15,7 +15,9 @@
  */
 #include <ylt/util/time_util.h>
 
+#include <atomic>
 #include <filesystem>
+#include <thread>
 #include <ylt/easylog.hpp>
 
 #include "doctest.h"
@@ -268,4 +270,54 @@ TEST_CASE("async_file") {
   auto s = get_last_line(async_file);
   CHECK(s.rfind("he string that should be saved in the file 7.") !=
         std::string::npos);
+}
+
+TEST_CASE("shutdown drains concurrent writers and rejects late logs") {
+  constexpr size_t id = 901;
+  init_log<id>(Severity::INFO, "", true, false);
+  auto& log = logger<id>::instance();
+  std::atomic<int> calls{0};
+  std::atomic<bool> shutdown_done{false};
+  constexpr int writers = 4;
+  constexpr int iterations = 1000;
+  log.add_appender([&](record_t& record) {
+    ++calls;
+    if (record.get_message() == "in flight") {
+      // Keep these writers admitted until shutdown closes the gate.
+      while (log.check_severity(Severity::WARN)) {
+        std::this_thread::yield();
+      }
+    }
+  });
+
+  std::vector<std::thread> threads;
+  for (int i = 0; i < writers; ++i) {
+    threads.emplace_back([&] {
+      for (int j = 0; j < iterations; ++j) {
+        MELOG_WARN(id) << j;
+      }
+      MELOG_WARN(id) << "in flight";
+      log.flush();
+      MELOG_WARN(id) << "late";
+      while (!shutdown_done.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+    });
+  }
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (calls.load() < writers * (iterations + 1) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  log.shutdown();
+  shutdown_done.store(true, std::memory_order_release);
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  CHECK(calls.load() == writers * (iterations + 1));
+  CHECK_FALSE(log.check_severity(Severity::CRITICAL));
+  int evaluated = 0;
+  MELOG_WARN(id) << ++evaluated;
+  CHECK(evaluated == 0);
+  log.shutdown();
 }
